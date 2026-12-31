@@ -1,0 +1,32 @@
+# How the runtime starts the game: one argument a line, the program first. Lines with @ are settings of the runtime.
+# The file /switch/rimworld-nx/args.txt on the card is read after this one: it can add arguments and change settings.
+/game/clrhost
+-a
+/game
+-P
+/game/RimWorld.runtimeconfig.json
+-p
+System.Globalization.Invariant=true
+-p
+System.Globalization.PredefinedCulturesOnly=false
+-p
+System.GC.HeapHardLimit=0x4b000000
+-p
+System.GC.Concurrent=false
+-p
+STARTUP_HOOKS=/nx/NxInput.dll
+/game/RimWorld.dll
+-savedatafolder=/saves
+-NoCrashDialog
+@cwd=/game
+@env=WAYLITH_BACKEND=offscreen
+@env=DOTNET_EnableDiagnostics=0
+@env=DOTNET_DbgEnableMiniDump=0
+@env=DOTNET_LTTng=0
+@env=DOTNET_TieredPGO=0
+# a line in the log every 10 seconds: frame rate, what the game does, memory
+@env=NX_STATUS=10
+# MiB for the graphics driver and the system side, the rest is the game's
+@hostheap=1100
+# big files are read whole; 1 = piece by piece when they are used, which needs less memory
+@lazyfiles=0

@@ -1,0 +1,6 @@
+speed      620    right stick: pixels a second at full tilt, on a screen 1280 wide
+boost      2.6    times faster while it is held at the edge
+boosttime  0.45   seconds until the boost is fully there
+curve      2      1 = even, higher = finer near the middle
+deadzone   0.10   how far the stick may rest off its middle
+brake      0.5    speed over buttons, colonists and items, 1 = no brake

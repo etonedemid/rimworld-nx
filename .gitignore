@@ -1,0 +1,6 @@
+/deps/
+/out/
+/runtime/build/
+*.nro
+*.dll
+*.so
