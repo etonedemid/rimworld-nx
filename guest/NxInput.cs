@@ -12,6 +12,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using RimWorld.Planet;
 using UnityEngine;
+using UnityStubs.Gui;
 using UnityStubs.Internal;
 using Verse;
 using Waylith;
@@ -427,7 +428,19 @@ internal sealed class NxPointer : MonoBehaviour   // the console draws no mouse 
         if (Event.current.type != EventType.Repaint) return;
         if (Unfocus) { Unfocus = false; UI.UnfocusCurrentTextField(); }
         if (!NxInput.ShowPointer || !UnityEngine.Cursor.visible) return;
-        Vector2 p = NxInput.PointerPosition;
+        // The engine draws its windows after all OnGUI code: what is drawn here would lie below them. So the pointer goes onto the
+        // top layer of the interface, which nothing else uses.
+        object to = GuiBackend.Current, below = null;
+        _layer ??= to?.GetType().GetField("drawList", BindingFlags.NonPublic | BindingFlags.Instance);
+        _top ??= _layer?.FieldType.Assembly.GetType("Brutal.ImGuiApi.ImGui")?.GetMethod("GetForegroundDrawList");
+        if (_top != null) { below = _layer.GetValue(to); _layer.SetValue(to, _top.Invoke(null, new object[] { null })); }
+        try { Draw(NxInput.PointerPosition); }
+        finally { if (below != null) _layer.SetValue(to, below); }
+    }
+    private static FieldInfo _layer;
+    private static MethodInfo _top;
+    private static void Draw(Vector2 p)
+    {
         if (Picture?.GetValue(null) is Texture2D t && t != null)
         {
             Vector2 hot = Hotspot?.GetValue(null) is Vector2 v ? v : Vector2.zero;

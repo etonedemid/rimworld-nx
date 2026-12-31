@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include "lx.h"
 #include "lx_tarfs.h"
+#include "lx_names.h"
 
 enum { FD_FREE, FD_FILE, FD_DIR, FD_LOG, FD_NULL, FD_RANDOM, FD_TAR, FD_TARDIR, FD_MEM, FD_DSP, FD_EVENT, FD_PIPER, FD_PIPEW, FD_EPOLL, FD_MEMFD };
 
@@ -44,6 +45,19 @@ static int lx_err(void) {  // newlib errno -> Linux errno
     case ENOTEMPTY: return -LX_ENOTEMPTY; case EINVAL: return -LX_EINVAL; case EBADF: return -LX_EBADF;
     case ENOMEM: return -LX_ENOMEM; default: return -LX_EIO;
     }
+}
+static int card_err(const char *hp) {   // the same, and what Horizon said goes to the log if Linux has no name for it
+    static int n;
+    int e = errno, rc = lx_err();
+    if (rc == -LX_EIO && n < 50) { n++; lx_logf("file error: %s: %s, result %#x\n", hp, strerror(e), fsdevGetLastResult()); }
+    return rc;
+}
+// fsdev opens a file to learn its size. Horizon refuses that while somebody writes to the file (TargetLocked), but then it is there.
+static int card_stat(const char *hp, struct stat *st) {
+    if (!stat(hp, st)) return 0;
+    if (errno != EIO || fsdevGetLastResult() != 0xe02) return -1;
+    memset(st, 0, sizeof *st); st->st_mode = S_IFREG | 0666;
+    return 0;
 }
 
 void lx_fs_init(void) {
@@ -100,9 +114,69 @@ void lx_fs_own(const char *dir) {   // dir: "" at first
     }
     if (d) closedir(d);
 }
+// A file that is on the card under another name than ours, a real one for example: it counts when the folder's list shows it to the
+// program under exactly this name. Just asking for it would not do, Horizon takes several names for the same file.
+static int listed(const char *dir, const char *name, char *card, size_t cap) {
+    char seen[1100];
+    int found = 0;
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    for (int bad = 0; !found;) {
+        errno = 0;
+        struct dirent *e = readdir(d);
+        if (!e && errno && errno != ENOENT && errno != EIO && ++bad < 100) continue;   // as in do_getdents()
+        if (!e) break;
+        if (lx_name_plain(e->d_name)) continue;
+        lx_name_from_card(e->d_name, seen, sizeof seen);
+        if (!strcmp(seen, name)) { snprintf(card, cap, "%s", e->d_name); found = 1; }
+    }
+    closedir(d);
+    return found;
+}
+// root + "/path" as the program knows it -> the path on the card (lx_names.c). look: files with other names count too
+void lx_card_path(const char *root, const char *lp, char *out, size_t cap, int look) {
+    char name[768], card[1100];
+    struct stat st;
+    size_t n = strlen(root);
+    snprintf(out, cap, "%s%s", root, lp);
+    if (lx_name_plain(lp)) return;
+    for (const char *s = lp; *s == '/';) {
+        size_t k = strcspn(++s, "/");
+        snprintf(name, sizeof name, "%.*s", (int)k, s); s += k;
+        lx_name_to_card(name, card, sizeof card);
+        if (n + strlen(card) + 2 > cap) { snprintf(out, cap, "%s%s", root, lp); return; }   // too long for the card, too
+        sprintf(out + n, "/%s", card);
+        if (look && !lx_name_plain(name) && card_stat(out, &st)) {
+            out[n] = 0;
+            if (!listed(out, name, card, sizeof card) || n + strlen(card) + 2 > cap) lx_name_to_card(name, card, sizeof card);
+            sprintf(out + n, "/%s", card);
+        }
+        n += strlen(out + n);
+    }
+}
 static void host(const char *lp, char *out, size_t cap) {
     for (int i = 0; i < nown; i++) if (!strcmp(lp, own[i])) { snprintf(out, cap, "romfs:%s", lp); return; }
-    snprintf(out, cap, "%s%s", LX_ROOT, strcmp(lp, "/") ? lp : "");
+    lx_card_path(LX_ROOT, strcmp(lp, "/") ? lp : "", out, cap, 1);
+}
+// On Linux a rename replaces the file that is there, Horizon refuses. The old file goes only when the new one has its place.
+int lx_card_rename(const char *from, const char *to) {
+    static Mutex lock;
+    struct stat st, old;
+    char aside[1100];
+    int rc = -1, e;
+    mutexLock(&lock);
+    if (card_stat(from, &old)) {}
+    else if (card_stat(to, &st) || S_ISDIR(st.st_mode)) rc = rename(from, to);
+    else if (S_ISDIR(old.st_mode)) errno = ENOTDIR;
+    else {
+        snprintf(aside, sizeof aside - 16, "%s", to); strcpy(strrchr(aside, '/') + 1, "lx-aside.tmp");
+        unlink(aside);
+        rc = rename(to, aside);
+        if (!rc && (rc = rename(strcasecmp(from, to) ? from : aside, to))) { e = errno; rename(aside, to); errno = e; }   // same name in other letter case: one file
+        if (!rc) unlink(aside);
+    }
+    mutexUnlock(&lock);
+    return rc;
 }
 
 // the files of /proc and /sys that glibc and CoreCLR read; NULL if there is no such file
@@ -236,9 +310,9 @@ static long do_open(long dirfd, const char *p, int flags, int mode) {
     }
     if (sp) { int fd = alloc_fd(sp); return fd; }
     TarNode *tn = lx_tarfs_lookup(lp);
-    host(lp, hp, sizeof hp);
     struct stat st;
-    int exists = (!tn || tn->is_dir) && stat(hp, &st) == 0;
+    int exists = 0;
+    if (!tn || tn->is_dir) { host(lp, hp, sizeof hp); exists = !card_stat(hp, &st); }
     if (tn && !(exists && S_ISDIR(st.st_mode))) {
         if ((flags & LX_O_ACCMODE) != 0 || (flags & (LX_O_CREAT | LX_O_TRUNC))) return -LX_EACCES;  // the archive is read-only
         if ((flags & LX_O_DIRECTORY) && !tn->is_dir) return -LX_ENOTDIR;
@@ -252,35 +326,47 @@ static long do_open(long dirfd, const char *p, int flags, int mode) {
         if (!exists) return -LX_ENOENT;
         if (!S_ISDIR(st.st_mode)) return -LX_ENOTDIR;
         DIR *d = opendir(hp);
-        if (!d) return lx_err();
+        if (!d) return card_err(hp);
         int fd = alloc_fd(FD_DIR);
         if (fd < 0) { closedir(d); return fd; }
         fds[fd].dir = d; fds[fd].path = strdup(lp); fds[fd].flags = flags;
         if (tn) { fds[fd].tn = tn; fds[fd].titer = tn->child; }   // what the archive has in it comes after the card's
         return fd;
     }
-    int nf = (flags & LX_O_ACCMODE) == 1 ? O_WRONLY : (flags & LX_O_ACCMODE) == 2 ? O_RDWR : O_RDONLY;
-    if (flags & LX_O_CREAT) nf |= O_CREAT;
+    int nf = (flags & LX_O_ACCMODE) ? O_RDWR : O_RDONLY;   // never only for writing: a second open that reads shares the handle
+    int fresh = (flags & LX_O_CREAT) && (flags & LX_O_EXCL);   // never a file that is there
+    if (flags & LX_O_CREAT) nf |= fresh ? O_CREAT | O_EXCL : O_CREAT;
     if (flags & LX_O_TRUNC) nf |= O_TRUNC;
     if (flags & LX_O_APPEND) nf |= O_APPEND;
     int h = open(hp, nf, mode);
     Fd *same = NULL;
+    struct Shared *sh = NULL;
+    if (h < 0 && fresh) return card_err(hp);
     if (h < 0) {
+        int e = errno;
         mutexLock(&fd_lock);
         for (int i = 3; i < MAXFD && !same; i++)
             if (fds[i].kind == FD_FILE && fds[i].path && !strcmp(fds[i].path, lp)) same = &fds[i];
         if (same) {
             if (!same->sh) { same->sh = calloc(1, sizeof *same->sh); same->sh->refs = 1; }
-            same->sh->refs++;
+            sh = same->sh; sh->refs++;
             h = same->nfd;
-        }
+        } else if (e == EIO && (h = open(hp, nf, mode)) < 0) e = errno;   // whoever had it has closed it by now
         mutexUnlock(&fd_lock);
-        if (!same) return lx_err();
-        if (flags & LX_O_TRUNC) ftruncate(h, 0);
+        if (h < 0) { errno = e; return card_err(hp); }
+        if (same && (flags & LX_O_TRUNC)) ftruncate(h, 0);
     }
     int fd = alloc_fd(FD_FILE);
-    if (fd < 0) { if (same) { mutexLock(&fd_lock); same->sh->refs--; mutexUnlock(&fd_lock); } else close(h); return fd; }
-    fds[fd].nfd = h; fds[fd].path = strdup(lp); fds[fd].flags = flags; fds[fd].sh = same ? same->sh : NULL;
+    if (fd < 0) {
+        mutexLock(&fd_lock);
+        if (!sh || !--sh->refs) { close(h); free(sh); }
+        mutexUnlock(&fd_lock);
+        return fd;
+    }
+    char *path = strdup(lp);
+    mutexLock(&fd_lock);   // with the path others find the handle
+    fds[fd].nfd = h; fds[fd].flags = flags; fds[fd].sh = sh; fds[fd].path = path;
+    mutexUnlock(&fd_lock);
     if (same) lx_logf("open %s: shares fd %d's handle\n", lp, (int)(same - fds));
     return fd;
 }
@@ -429,19 +515,21 @@ static long dsp_ioctl(Fd *f, unsigned long req, int *arg) {
 static long do_close(long fd) {
     Fd *f = get(fd);
     if (!f) return -LX_EBADF;
-    if (f->kind == FD_FILE) {
+    char *path = f->path;
+    if (f->kind == FD_FILE) {   // all of it with the lock: do_open() finds the handle open, or not at all
         mutexLock(&fd_lock);
-        int last = !f->sh || --f->sh->refs == 0;
-        if (f->sh && last) free(f->sh);
+        f->path = NULL;
+        if (!f->sh || !--f->sh->refs) { close(f->nfd); free(f->sh); }
         mutexUnlock(&fd_lock);
-        if (last) close(f->nfd);
     }
     if (f->kind == FD_DIR) closedir(f->dir);
     if (f->kind == FD_MEM) free(f->mem);
     if (f->kind == FD_DSP) { void lx_dsp_close(void *); lx_dsp_close(f->dsp); }
     if (f->po) pobj_unref(f);
-    free(f->path);
+    free(path);
+    mutexLock(&fd_lock);
     if (fd >= 3) f->kind = FD_FREE;
+    mutexUnlock(&fd_lock);
     return 0;
 }
 
@@ -489,16 +577,32 @@ static size_t put_dirent(uint8_t *buf, size_t off, size_t cap, const char *name,
     memcpy(r + 19, name, nl + 1);
     return reclen;
 }
+static void log_foreign(const char *dir, const char *name) {   // not one of ours: how Horizon spells it
+    static int n;
+    char hex[3 * 64 + 1] = "";
+    if (n++ >= 20) return;
+    for (int i = 0; name[i] && i < 64; i++) sprintf(hex + 3 * i, " %02x", (uint8_t)name[i]);
+    lx_logf("foreign name in %s: %s:%s\n", dir, name, hex);
+}
 static long do_getdents(long fd, uint8_t *buf, size_t cap) {
     Fd *f = get(fd);
     if (!f || (f->kind != FD_DIR && f->kind != FD_TARDIR)) return -LX_EBADF;
     size_t off = 0, k;
-    while (f->kind == FD_DIR) {
-        struct dirent *e = f->pending ? f->pending : readdir(f->dir);
+    char name[1100];
+    for (int bad = 0; f->kind == FD_DIR;) {
+        struct dirent *e = f->pending;
         f->pending = NULL;
-        if (!e) break;
-        if (f->tn && lx_tarfs_child(f->tn, e->d_name)) continue;
-        if (!(k = put_dirent(buf, off, cap, e->d_name, e->d_type == DT_DIR))) { f->pending = e; return off ? (long)off : -LX_EINVAL; }
+        errno = 0;
+        if (!e && !(e = readdir(f->dir))) {
+            if (!errno || errno == ENOENT) break;
+            lx_logf("a file in %s cannot be listed: %s, result %#x\n", f->path, strerror(errno), errno == EIO ? fsdevGetLastResult() : 0);
+            if (errno != EIO && ++bad < 100) continue;   // a name that is too long for libnx: the files after it can
+            break;
+        }
+        lx_name_from_card(e->d_name, name, sizeof name);
+        if (!lx_name_plain(name) && !strcmp(name, e->d_name)) log_foreign(f->path, name);
+        if (f->tn && lx_tarfs_child(f->tn, name)) continue;
+        if (!(k = put_dirent(buf, off, cap, name, e->d_type == DT_DIR))) { f->pending = e; return off ? (long)off : -LX_EINVAL; }
         off += k;
     }
     for (; f->titer; f->titer = f->titer->next) {
@@ -536,13 +640,13 @@ static long do_stat(long dirfd, const char *p, struct lx_stat *o, int flags) {
     if (tn) { tar_stat(tn, o, lp); return 0; }
     host(lp, hp, sizeof hp);
     if (!strcmp(lp, "/")) { memset(&st, 0, sizeof st); st.st_mode = S_IFDIR; to_lx_stat(&st, o, lp); return 0; }
-    if (stat(hp, &st)) {   // fsdev opens the file for its size, which Horizon refuses (EIO) while we hold it open for writing
+    if (stat(hp, &st)) {   // one that we write to ourselves: its handle knows the size
         int e = errno, ok = 0;
         mutexLock(&fd_lock);
         for (int i = 0; i < MAXFD && !ok; i++)
             if (fds[i].kind == FD_FILE && fds[i].path && !strcmp(fds[i].path, lp)) ok = !fstat(fds[i].nfd, &st);
         mutexUnlock(&fd_lock);
-        if (!ok) { errno = e; return lx_err(); }
+        if (!ok && card_stat(hp, &st)) { errno = e; return card_err(hp); }
     }
     to_lx_stat(&st, o, lp);
     return 0;
@@ -579,8 +683,8 @@ static long path_op(long n, long dirfd, const char *p, long a2, long a3, long a4
     host(lp, hp, sizeof hp);
     struct stat st;
     switch (n) {
-    case LX_faccessat: return stat(hp, &st) ? lx_err() : 0;
-    case LX_mkdirat: return mkdir(hp, 0777) ? lx_err() : 0;
+    case LX_faccessat: return card_stat(hp, &st) ? card_err(hp) : 0;
+    case LX_mkdirat: return mkdir(hp, 0777) ? card_err(hp) : 0;
     case LX_unlinkat:
         if (a2 & LX_AT_REMOVEDIR) {   // a full folder: the error Linux has for it, whatever the system below would do
             DIR *dir = opendir(hp);
@@ -589,17 +693,16 @@ static long path_op(long n, long dirfd, const char *p, long a2, long a3, long a4
             if (dir) closedir(dir);
             if (de) return -LX_ENOTEMPTY;
         }
-        return ((a2 & LX_AT_REMOVEDIR) ? rmdir(hp) : unlink(hp)) ? lx_err() : 0;
+        return ((a2 & LX_AT_REMOVEDIR) ? rmdir(hp) : unlink(hp)) ? card_err(hp) : 0;
     case LX_renameat: case LX_renameat2:
         if ((rc = resolve(a2, (const char *)a3, lp2, sizeof lp2))) return rc;
         host(lp2, hp2, sizeof hp2);
-        if (!stat(hp2, &st) && !S_ISDIR(st.st_mode)) unlink(hp2);   // Linux rename replaces, Horizon's doesn't
-        return rename(hp, hp2) ? lx_err() : 0;
+        return lx_card_rename(hp, hp2) ? card_err(hp2) : 0;
     case LX_chdir:
         if (strcmp(lp, "/") && (stat(hp, &st) || !S_ISDIR(st.st_mode))) return -LX_ENOTDIR;
         snprintf(cwd, sizeof cwd, "%s", lp);
         return 0;
-    case LX_readlinkat: return tn || !strcmp(lp, "/") || !stat(hp, &st) ? -LX_EINVAL : -LX_ENOENT;   // there are no links
+    case LX_readlinkat: return tn || !strcmp(lp, "/") || !card_stat(hp, &st) ? -LX_EINVAL : -LX_ENOENT;   // there are no links
     }
     (void)a4;
     return -LX_ENOSYS;

@@ -1,5 +1,6 @@
 // Start and system call dispatch. main() does what execve does: maps the program and its dynamic loader, puts arguments,
 // environment and auxv on a new stack and jumps to the loader.
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -180,11 +181,11 @@ static void statlog(void *arg) {
 }
 
 // rename.txt: "NAME THERE<TAB>REAL NAME" a line, both from the root of the card. For files that came over a connection which cannot
-// send every name (tools/mtp-sync.py). The list goes away when all of it is done.
+// send every name (tools/mtp-sync.py), and for files that have to move. The list goes away when all of it is done.
 static void rename_files(void) {
     FILE *f = fopen(LX_ROOT "/rename.txt", "r");
     if (!f) return;
-    static char line[2048], from[2060], to[2060];
+    static char line[2048], from[2060], real[2060], to[2060];
     int done = 0, left = 0;
     struct stat st;
     while (fgets(line, sizeof line, f)) {
@@ -192,13 +193,20 @@ static void rename_files(void) {
         char *tab = strchr(line, '\t');
         if (!tab) continue;
         *tab = 0;
-        snprintf(from, sizeof from, "sdmc:/%s", line); snprintf(to, sizeof to, "sdmc:/%s", tab + 1);
-        if (stat(from, &st)) { if (stat(to, &st)) left++; continue; }
-        unlink(to);
-        if (rename(from, to)) left++; else done++;
+        snprintf(from, sizeof from, "sdmc:/%s", line); snprintf(real, sizeof real, "/%s", tab + 1); lx_card_path("sdmc:", real, to, sizeof to, 0);
+        int there = !stat(from, &st), e = errno;
+        Result r = fsdevGetLastResult();
+        if (!stat(to, &st)) {
+            if (!there) continue;   // done at an earlier start
+            char *end = strrchr(line, '.');
+            if (!end || strcmp(end, ".new")) { there = 0; e = EEXIST; r = 0; }   // that may be what the player saved since. Only NAME.new replaces NAME
+        }
+        if (there && !lx_card_rename(from, to)) { if (done++ < 10) lx_logf("rename.txt: %s is %s now\n", line, to); continue; }
+        if (there) { e = errno; r = fsdevGetLastResult(); }
+        if (left++ < 10) lx_logf("rename.txt: %s keeps its name: %s, result %#x\n", line, strerror(e), r);
     }
     fclose(f);
-    lx_logf("rename.txt: %d files have their names, %d are missing\n", done, left);
+    lx_logf("rename.txt: %d files have their names, %d do not\n", done, left);
     if (!left) unlink(LX_ROOT "/rename.txt");
 }
 

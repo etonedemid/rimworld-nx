@@ -28,5 +28,4 @@ STARTUP_HOOKS=/nx/NxInput.dll
 @env=NX_STATUS=10
 # MiB for the graphics driver and the system side, the rest is the game's
 @hostheap=1100
-# big files are read whole; 1 = piece by piece when they are used, which needs less memory
-@lazyfiles=0
+# big files are read piece by piece when they are used; @lazyfiles=0 reads them whole, which needs more memory

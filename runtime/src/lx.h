@@ -133,6 +133,8 @@ long lx_fd_pread(int fd, void *buf, size_t n, int64_t off);
 int lx_fd_is_memfd(int fd);
 const char *lx_fd_path(int fd);
 int lx_fd_again(int fd);
+void lx_card_path(const char *root, const char *lp, char *out, size_t cap, int look);
+int lx_card_rename(const char *from, const char *to);
 typedef struct {
     size_t code, code_end;      // where instructions are, from the start of the mapping
     size_t end, room;           // where the segment's contents end, and the space up to the next segment

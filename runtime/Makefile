@@ -51,7 +51,7 @@ $(O)/$(NAME).nro: $(O)/$(NAME).elf $(O)/$(NAME).nacp
 $(O)/$(NAME).elf: $(OBJ)
 	$(CXX) $(LDFLAGS) $^ -L$(PORTLIBS)/lib -L$(LIBNX)/lib $(LIBS) -o $@
 
-$(OBJ): Makefile src/lx.h src/lx_thread.h src/lx_tarfs.h | $(O)
+$(OBJ): Makefile src/lx.h src/lx_names.h src/lx_thread.h src/lx_tarfs.h | $(O)
 $(O)/%.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 $(O)/%.o: %.S

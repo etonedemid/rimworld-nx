@@ -16,6 +16,6 @@ $X-gcc -O2 -Wall -s -shared -fPIC -march=armv8-a+crypto -o "$F/game/libSystem.Se
 cp guest/nx/* "$F/nx/"; guest/build-input.sh "$F/nx"
 [ -n "$ICON" ] || { tools/make-icon.sh "$B/icon.jpg" && ICON=$B/icon.jpg; } || ICON=$DEVKITPRO/libnx/default_icon.jpg
 rm -rf "$B/rimworld"   # the settings below are compiled in
-make -C runtime NAME=rimworld ROOT=sdmc:/switch/rimworld-nx APP=src/rimworld.c TITLE=RimWorld AUTHOR=etonedemid VERSION="${VERSION:-0.1.0}" ICON="$(realpath "$ICON")" ROMFS="$F" NVK="$NVK" -j8 \
+make -C runtime NAME=rimworld ROOT=sdmc:/switch/rimworld-nx APP=src/rimworld.c TITLE=RimWorld AUTHOR=etonedemid VERSION="${VERSION:-0.1.1}" ICON="$(realpath "$ICON")" ROMFS="$F" NVK="$NVK" -j8 \
   | grep -vE '^(aarch64-none-elf|make)' || true
 cp "$B/rimworld/rimworld.nro" out/rimworld-nx.nro; ls -l out/rimworld-nx.nro
