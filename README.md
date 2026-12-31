@@ -1,6 +1,6 @@
 # rimworld-nx
 
-RimWorld 1.7 on the Nintendo Switch, as homebrew. It runs the official Linux ARM64 build of the game, from your own copy, at 60 fps without overclocking.
+RimWorld 1.7 on the Nintendo Switch, as homebrew. It runs the official Linux ARM64 build of the game.
 
 There are no game files here, and the program does not start without them.
 
@@ -15,11 +15,10 @@ You need a Switch with Atmosphère, RimWorld on Steam, and about 1 GB on the SD 
 2. Copy what is in the folder that it names to `/switch/rimworld-nx/game` on the SD card.
 3. Expansions: copy their folders from `Data` of your installed game (it must be the same version, 1.7.5041) to `/switch/rimworld-nx/game/Data`.
 4. Copy `rimworld-nx.nro` from the [releases](https://github.com/etonedemid/rimworld-nx/releases) to `/switch/rimworld-nx`.
-5. Hold R while you start any installed game, so that hbmenu opens with all of the memory, and start RimWorld there. From the album it cannot run.
 
 Saves are in `/switch/rimworld-nx/saves`, the log is `/switch/rimworld-nx/lx.log`.
 
-If the game runs out of memory with many mods, put the line `@lazyfiles=1` into the file `/switch/rimworld-nx/args.txt`. It is new and not confirmed on a console yet.
+If the game runs out of memory with many mods, put the line `@lazyfiles=1` into the file `/switch/rimworld-nx/args.txt`.
 
 ## Mods
 
